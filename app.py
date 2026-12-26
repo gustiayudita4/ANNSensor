@@ -10,6 +10,8 @@ from sklearn.metrics import mean_squared_error
 from supabase import create_client, Client
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+TIMEZONE_WITA = "Asia/Makassar"
+TIME_DISPLAY_FORMAT = "%H:%M:%S %d-%m-%Y"  # Format: jam-tanggal-bulan-tahun
 
 st.set_page_config(
     page_title="Sistem Monitoring Evapotranspirasi (ETc)",
@@ -246,14 +248,15 @@ def insert_reading_to_supabase(payload: dict) -> tuple[bool, str]:
         return False, "Kredensial Supabase belum dikonfigurasi di `.streamlit/secrets.toml`."
     try:
         client.table("sensor_readings").insert(payload).execute()
-        return True, "Data berhasil disimpan ke tabel `sensor_readings` di Supabase."
+        waktu_now = pd.Timestamp.now(tz=TIMEZONE_WITA).strftime(TIME_DISPLAY_FORMAT)
+        return True, f"Data berhasil disimpan ke `sensor_readings` pada **{waktu_now} WITA**."
     except Exception as e:
         return False, f"Gagal menyimpan ke Supabase: {e}"
 
 
 @st.cache_data(ttl=60, show_spinner=False)
 def fetch_all_supabase_readings(page_size: int = 1000) -> tuple[pd.DataFrame, str | None]:
-    """Mengambil seluruh baris dari Supabase dengan pagination .range()."""
+    """Mengambil seluruh baris dari Supabase dengan pagination .range() dan konversi ke WITA."""
     client = get_supabase_client()
     if client is None:
         return pd.DataFrame(), "Kredensial Supabase tidak ditemukan di `.streamlit/secrets.toml`."
@@ -287,19 +290,40 @@ def fetch_all_supabase_readings(page_size: int = 1000) -> tuple[pd.DataFrame, st
             "radiasi": "radiasi_matahari",
         }
         df = df.rename(columns=rename_map)
+
         if "created_at" in df.columns:
-            df["created_at"] = pd.to_datetime(
+            dt_utc = pd.to_datetime(
                 df["created_at"],
                 format="ISO8601",
                 errors="coerce",
                 utc=True,
             )
-            df["Waktu_WITA"] = df["created_at"].dt.tz_convert("Asia/Makassar").dt.tz_localize(None)
-            df["Tanggal"] = df["Waktu_WITA"].dt.date
-            df["Jam"] = df["Waktu_WITA"].dt.hour
+            dt_wita = dt_utc.dt.tz_convert(TIMEZONE_WITA).dt.tz_localize(None)
+            df["Waktu_WITA"] = dt_wita
+            df["Waktu (WITA)"] = dt_wita.dt.strftime(TIME_DISPLAY_FORMAT)
+            df["Tanggal"] = dt_wita.dt.date
+            df["Jam"] = dt_wita.dt.hour
+            df["created_at"] = dt_utc
+
         return df, None
     except Exception as e:
         return pd.DataFrame(), f"Gagal membaca Supabase: {e}"
+
+
+def format_display_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """Menyiapkan dataframe yang ramah user: sembunyikan kolom UTC/bantu & dahulukan Waktu (WITA)."""
+    df_out = df.copy()
+    if "Waktu_WITA" in df_out.columns:
+        df_out = df_out.sort_values("Waktu_WITA", ascending=False)
+    else:
+        df_out = df_out.sort_index(ascending=False)
+
+    drop_cols = [c for c in ["created_at", "Waktu_WITA", "Tanggal", "Jam"] if c in df_out.columns]
+    df_out = df_out.drop(columns=drop_cols)
+
+    priority_cols = [c for c in ["id", "Waktu (WITA)"] if c in df_out.columns]
+    other_cols = [c for c in df_out.columns if c not in priority_cols]
+    return df_out[priority_cols + other_cols]
 
 
 @st.cache_resource
@@ -501,7 +525,7 @@ header_title = (
 header_sub = (
     f"Model Inferensi BPNN ({artifact.get('architecture', '4-8-4-1')}) &bull; Acuan FAO-56 Penman-Monteith &bull; Basis Data Supabase PostgreSQL"
     if st.session_state["active_page"] == "Dasbor"
-    else "Analisis Tren Harian, Profil Penguapan per Jam (Diurnal), Korelasi Mikroklimat &amp; Riwayat Data"
+    else "Analisis Tren Harian, Profil Penguapan per Jam (Diurnal), Korelasi Mikroklimat &amp; Riwayat Data (WITA)"
 )
 
 st.markdown(
@@ -659,7 +683,7 @@ if st.session_state["active_page"] == "Dasbor":
         with act_col3:
             if st.button("Simpan ke Supabase", type="primary", use_container_width=True):
                 payload = {
-                    "created_at": pd.Timestamp.now(tz="Asia/Makassar").isoformat(),
+                    "created_at": pd.Timestamp.now(tz=TIMEZONE_WITA).isoformat(),
                     "lokasi": selected_loc,
                     "lat": float(lat_val),
                     "lon": float(lon_val),
@@ -876,7 +900,7 @@ elif st.session_state["active_page"] == "History":
         df_hist["Kc"] = kc_hist
         df_hist[f"ETc_{tanaman_hist} (mm/jam)"] = df_hist["ETo_BPNN (mm/jam)"] * kc_hist
 
-        if "Tanggal" not in df_hist.columns:
+        if "Waktu_WITA" not in df_hist.columns:
             time_col = next((c for c in df_hist.columns if c.lower() in ["waktu", "timestamp", "tanggal", "date"]), None)
             if time_col is not None:
                 try:
@@ -885,6 +909,8 @@ elif st.session_state["active_page"] == "History":
                         .str.replace(r"(\d{1,2})\.(\d{2})(?:\.(\d{2}))?$", r"\1:\2", regex=True)
                     )
                     dt_parsed = pd.to_datetime(waktu_clean, dayfirst=True, format="mixed", errors="coerce")
+                    df_hist["Waktu_WITA"] = dt_parsed
+                    df_hist["Waktu (WITA)"] = dt_parsed.dt.strftime(TIME_DISPLAY_FORMAT)
                     df_hist["Tanggal"] = dt_parsed.dt.date
                     df_hist["Jam"] = dt_parsed.dt.hour
                 except Exception:
@@ -977,7 +1003,7 @@ elif st.session_state["active_page"] == "History":
                 max_date = pd.to_datetime(daily_df.loc[max_idx, "Tanggal"])
                 max_val = float(daily_df.loc[max_idx, etc_col])
                 ax.annotate(
-                    f"Puncak: {max_val:.2f} mm\n({max_date.strftime('%d %b')})",
+                    f"Puncak: {max_val:.2f} mm\n({max_date.strftime('%d-%m-%Y')})",
                     xy=(max_date, max_val),
                     xytext=(16, 18),
                     textcoords="offset points",
@@ -999,7 +1025,7 @@ elif st.session_state["active_page"] == "History":
                 )
 
                 ax.set_ylabel("mm / hari", fontweight="bold", color="#334155")
-                ax.xaxis.set_major_formatter(mdates.DateFormatter("%d %b"))
+                ax.xaxis.set_major_formatter(mdates.DateFormatter("%d-%m-%Y"))
                 ax.margins(x=0.02)
                 style_matplotlib_axes(ax)
                 plt.tight_layout()
@@ -1024,7 +1050,7 @@ elif st.session_state["active_page"] == "History":
                 fig, ax = plt.subplots(figsize=(11, 3.8))
                 ax.bar(hourly_df["Jam"], hourly_df[etc_col], color="#2d6a4f", alpha=0.88, label=f"Rata-rata ETc {tanaman_hist}")
                 ax.plot(hourly_df["Jam"], hourly_df["ETo_BPNN (mm/jam)"], color="#0284c7", marker="o", linewidth=2, label="Rata-rata ETo BPNN")
-                ax.set_title("Profil Diurnal: Rata-rata Laju Evapotranspirasi Berdasarkan Jam (00:00 – 23:00)", fontsize=11, fontweight="bold", color="#0f172a", pad=12)
+                ax.set_title("Profil Diurnal: Rata-rata Laju Evapotranspirasi Berdasarkan Jam (00:00 – 23:00 WITA)", fontsize=11, fontweight="bold", color="#0f172a", pad=12)
                 ax.set_xlabel("Jam (WITA)", fontweight="bold", color="#334155")
                 ax.set_ylabel("mm / jam", fontweight="bold", color="#334155")
                 ax.set_xticks(range(0, 24))
@@ -1080,10 +1106,12 @@ elif st.session_state["active_page"] == "History":
                 plt.close(fig)
 
         with tab_table:
-            st.dataframe(df_hist.sort_index(ascending=False).head(250), use_container_width=True)
-            csv_bytes = df_hist.to_csv(index=False).encode("utf-8")
+            st.caption("Standar format waktu: **Jam:Menit:Detik Tanggal-Bulan-Tahun (WITA)**.")
+            df_display = format_display_dataframe(df_hist)
+            st.dataframe(df_display.head(250), hide_index=True, use_container_width=True)
+            csv_bytes = df_display.to_csv(index=False).encode("utf-8")
             st.download_button(
-                label=f"Unduh Seluruh Data ({len(df_hist):,} baris CSV)",
+                label=f"Unduh Seluruh Data ({len(df_display):,} baris CSV)",
                 data=csv_bytes,
                 file_name=f"riwayat_eto_etc_{tanaman_hist.lower().replace(' ', '_')}.csv",
                 mime="text/csv"
@@ -1114,7 +1142,7 @@ elif st.session_state["active_page"] == "History":
             hourly_mean = df_hist.dropna(subset=["Jam"]).groupby("Jam")[etc_col].mean()
             jam_puncak = int(hourly_mean.idxmax())
             jam_puncak_txt = (
-                f"Puncak penguapan harian rata-rata terjadi pada pukul <b>{jam_puncak:02d}:00</b> "
+                f"Puncak penguapan harian rata-rata terjadi pada pukul <b>{jam_puncak:02d}:00 WITA</b> "
                 f"(<b>{hourly_mean.max():.4f} mm/jam</b>). "
             )
 
