@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
+from datetime import timedelta
 from scipy.stats import pearsonr
 from sklearn.metrics import mean_squared_error
 from supabase import create_client, Client
@@ -12,6 +13,7 @@ from supabase import create_client, Client
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TIMEZONE_WITA = "Asia/Makassar"
 TIME_DISPLAY_FORMAT = "%H:%M:%S %d-%m-%Y"  # Format: jam-tanggal-bulan-tahun
+MM_DAY_TO_L_S_HA = 8.64  # 1 L/dt/ha = 8.64 mm/hari
 
 st.set_page_config(
     page_title="Sistem Monitoring Evapotranspirasi (ETc)",
@@ -94,8 +96,6 @@ st.markdown(
         box-shadow: 0 6px 14px rgba(15, 23, 42, 0.08);
     }
     .kpi-card-blue { border-top-color: #0284c7; }
-    .kpi-card-amber { border-top-color: #d97706; }
-    .kpi-card-red { border-top-color: #dc2626; }
     .kpi-card-slate { border-top-color: #475569; }
     .kpi-title {
         font-size: 0.73rem;
@@ -110,11 +110,6 @@ st.markdown(
         font-weight: 800;
         color: #0f172a;
         line-height: 1.15;
-    }
-    .kpi-value-status {
-        font-size: 1.32rem;
-        font-weight: 800;
-        line-height: 1.2;
     }
     .kpi-sub {
         font-size: 0.79rem;
@@ -212,14 +207,6 @@ LOCATION_PRESETS = {
     "Greenhouse BRIN, KST B.J. Habibie (Tangerang Selatan)": {"lat": -6.3540, "lon": 106.6630, "elev": 72.0},
     "Lahan Hortikultura Dataran Tinggi (Bedugul, Bali)":     {"lat": -8.2750, "lon": 115.1667, "elev": 1240.0},
     "Input Koordinat Manual":                                {"lat": -8.6500, "lon": 115.2167, "elev": 25.0},
-}
-
-SENSOR_SCENARIOS = {
-    "Siang Cerah (Standar)": (32.50, 72.00, 1.350, 0.00),
-    "Malam Hari (Lembab)":   (25.20, 99.00, 0.000, 0.00),
-    "Pagi Berawan":          (27.50, 88.00, 0.350, 0.00),
-    "Siang Terik":           (36.00, 62.00, 2.250, 0.00),
-    "Siang Berangin":        (31.50, 71.00, 1.200, 1.26),
 }
 
 FASE_LABELS = {
@@ -382,38 +369,6 @@ def compute_psychrometric_constant(elevation_m):
     return p_atm, gamma
 
 
-def classify_evaporation_level(etc_jam: float) -> tuple[str, str, str, str]:
-    """Mengembalikan (label, deskripsi, card_class, text_color)."""
-    if etc_jam < 0.05:
-        return (
-            "Sangat Rendah",
-            "Laju penguapan minimal (umum terjadi pada malam hari/berawan tebal). Penyiraman dapat ditunda.",
-            "kpi-card-blue",
-            "#0369a1",
-        )
-    elif etc_jam < 0.25:
-        return (
-            "Rendah – Sedang",
-            "Kondisi penguapan moderat dan ideal untuk mempertahankan kelembaban tanah.",
-            "",
-            "#15803d",
-        )
-    elif etc_jam < 0.50:
-        return (
-            "Tinggi",
-            "Kehilangan air cukup cepat. Pastikan ketersediaan air tanah tetap terjaga.",
-            "kpi-card-amber",
-            "#b45309",
-        )
-    else:
-        return (
-            "Sangat Tinggi",
-            "Laju evapotranspirasi puncak. Waspadai stres air dan jadwalkan irigasi pada pagi/sore hari.",
-            "kpi-card-red",
-            "#b91c1c",
-        )
-
-
 def style_matplotlib_axes(ax):
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
@@ -433,10 +388,10 @@ if "sensor_idx" not in st.session_state:
 if "last_csv_loaded" not in st.session_state:
     st.session_state["last_csv_loaded"] = False
 if "input_suhu" not in st.session_state:
-    st.session_state["input_suhu"] = 32.50
-    st.session_state["input_rh"] = 72.00
-    st.session_state["input_rad"] = 1.350
-    st.session_state["input_wind"] = 0.00
+    st.session_state["input_suhu"] = 29.00
+    st.session_state["input_rh"] = 75.00
+    st.session_state["input_rad"] = 1.800
+    st.session_state["input_wind"] = 1.15
 if "loc_lat" not in st.session_state:
     st.session_state["loc_lat"] = -8.7985
     st.session_state["loc_lon"] = 115.1724
@@ -448,15 +403,6 @@ def on_location_change():
     st.session_state["loc_lat"] = loc["lat"]
     st.session_state["loc_lon"] = loc["lon"]
     st.session_state["loc_elev"] = loc["elev"]
-
-
-def on_scenario_change():
-    s, rh, rad, w = SENSOR_SCENARIOS[st.session_state["select_scenario"]]
-    st.session_state["input_suhu"] = float(s)
-    st.session_state["input_rh"] = float(rh)
-    st.session_state["input_rad"] = float(rad)
-    st.session_state["input_wind"] = float(w)
-    st.session_state["last_csv_loaded"] = False
 
 
 def on_refresh_csv(df_source: pd.DataFrame):
@@ -520,12 +466,12 @@ df_local = load_dataset_flexible(default_csv_path) if os.path.exists(default_csv
 header_title = (
     "Sistem Monitoring Estimasi Evapotranspirasi Tanaman (ETc)"
     if st.session_state["active_page"] == "Dasbor"
-    else "History & Analitik Evapotranspirasi (BI Dashboard)"
+    else "History & Analitik Evapotranspirasi (Mingguan)"
 )
 header_sub = (
-    f"Model Inferensi BPNN ({artifact.get('architecture', '4-8-4-1')}) &bull; Acuan FAO-56 Penman-Monteith &bull; Basis Data Supabase PostgreSQL"
+    f"Model Inferensi BPNN ({artifact.get('architecture', '4-8-4-1')}) &bull; Standar FAO-56 (mm/hari) &bull; Supabase PostgreSQL"
     if st.session_state["active_page"] == "Dasbor"
-    else "Analisis Tren Harian, Profil Penguapan per Jam (Diurnal), Korelasi Mikroklimat &amp; Riwayat Data (WITA)"
+    else "Analisis Tren Harian (mm/hari &amp; L/dt/ha), Profil Diurnal, Korelasi Mikroklimat &amp; Riwayat Data (WITA)"
 )
 
 st.markdown(
@@ -601,9 +547,9 @@ if st.session_state["active_page"] == "Dasbor":
 
         st.divider()
 
-        # Baris 2: Parameter Tanaman (Kc) & Preset Skenario Cuaca
-        st.markdown('<div class="sub-label">Tanaman &amp; Skenario Cuaca</div>', unsafe_allow_html=True)
-        dd_col1, dd_col2, dd_col3 = st.columns([1.2, 1.2, 1.4])
+        # Baris 2: Parameter Tanaman (Kc) — tanpa Preset Skenario Cuaca
+        st.markdown('<div class="sub-label">Parameter Tanaman (FAO-56)</div>', unsafe_allow_html=True)
+        dd_col1, dd_col2 = st.columns(2)
         with dd_col1:
             tanaman = st.selectbox(
                 "Jenis Tanaman (FAO, 1998)",
@@ -618,14 +564,6 @@ if st.session_state["active_page"] == "Dasbor":
                 format_func=lambda k: FASE_LABELS[k],
                 index=1,  # Default: Kc mid
                 key="dash_fase"
-            )
-        with dd_col3:
-            st.selectbox(
-                "Preset Skenario Cuaca (Uji Cepat)",
-                options=list(SENSOR_SCENARIOS.keys()),
-                index=0,
-                key="select_scenario",
-                on_change=on_scenario_change
             )
 
         raw_kc = KC_TABLE[tanaman][fase]
@@ -655,13 +593,17 @@ if st.session_state["active_page"] == "Dasbor":
         with in_c4:
             wind_now = st.number_input("Kecepatan Angin (m/s) — x4", min_value=0.0, max_value=15.0, step=0.05, format="%.2f", key="input_wind")
 
-        # Kalkulasi Inferensi BPNN
+        # Kalkulasi Inferensi BPNN (skala model per jam -> dikonversi ke standar harian mm/hari)
         X_in = np.array([[float(suhu_now), float(rh_now), float(rad_now), float(wind_now)]])
         eto_jam = float(np.clip(model.predict(scaler.transform(X_in))[0], 0.0, None))
         etc_jam = eto_jam * kc_val
-        status_label, status_desc, status_card_cls, status_text_color = classify_evaporation_level(etc_jam)
 
-        # Baris 4: Tombol Aksi (Callback aman untuk Refresh CSV)
+        # Konversi ke proyeksi harian (mm/hari) berbasis 12 jam penyinaran efektif & padanan L/dt/ha
+        eto_hari = eto_jam * 12.0
+        etc_hari = etc_jam * 12.0
+        etc_l_s_ha = etc_hari / MM_DAY_TO_L_S_HA
+
+        # Baris 4: Tombol Aksi
         st.write("")
         act_col1, act_col2, act_col3 = st.columns([2.1, 1.25, 1.3])
         with act_col1:
@@ -671,7 +613,7 @@ if st.session_state["active_page"] == "Dasbor":
                     f"(baris ke-**{st.session_state['sensor_idx'] + 1}** dari **{len(df_local):,}**)."
                 )
             else:
-                st.caption("Ubah nilai input di atas untuk melihat estimasi secara langsung, lalu simpan ke database.")
+                st.caption("Ubah nilai parameter sensor di atas untuk melihat estimasi langsung (standar mm/hari).")
         with act_col2:
             if df_local is not None:
                 st.button(
@@ -708,17 +650,17 @@ if st.session_state["active_page"] == "Dasbor":
                     st.error(msg)
 
     # --------------------------------------------------------------------------
-    # 2. HASIL ESTIMASI & KPI UTAMA
+    # 2. HASIL ESTIMASI & 3 KPI UTAMA (TANPA STATUS LAJU PENGUAPAN)
     # --------------------------------------------------------------------------
-    st.markdown('<div class="section-label">2. Hasil Estimasi Evapotranspirasi &amp; Kebutuhan Air</div>', unsafe_allow_html=True)
-    mc1, mc2, mc3, mc4 = st.columns(4)
+    st.markdown('<div class="section-label">2. Hasil Estimasi Evapotranspirasi &amp; Kebutuhan Air (Standar mm/hari)</div>', unsafe_allow_html=True)
+    mc1, mc2, mc3 = st.columns(3)
     with mc1:
         st.markdown(
             f"""
             <div class="kpi-card kpi-card-blue">
                 <div class="kpi-title">ETo (Acuan BPNN)</div>
-                <div class="kpi-value">{eto_jam:.4f}</div>
-                <div class="kpi-sub">mm / jam &bull; Estimasi Penman-Monteith</div>
+                <div class="kpi-value">{eto_hari:.2f} <span style="font-size:0.95rem;font-weight:600;color:#475569;">mm/hari</span></div>
+                <div class="kpi-sub">Setara <b>{eto_hari / MM_DAY_TO_L_S_HA:.2f} L/dt/ha</b> &bull; Proyeksi harian FAO-56</div>
             </div>
             """,
             unsafe_allow_html=True
@@ -738,20 +680,9 @@ if st.session_state["active_page"] == "Dasbor":
         st.markdown(
             f"""
             <div class="kpi-card">
-                <div class="kpi-title">ETc (Kebutuhan Tanaman)</div>
-                <div class="kpi-value">{etc_jam:.4f}</div>
-                <div class="kpi-sub">mm / jam &bull; Setara <b>{etc_jam:.4f} L/m²/jam</b></div>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-    with mc4:
-        st.markdown(
-            f"""
-            <div class="kpi-card {status_card_cls}">
-                <div class="kpi-title">Status Laju Penguapan</div>
-                <div class="kpi-value-status" style="color: {status_text_color};">{status_label}</div>
-                <div class="kpi-sub">Persamaan: ETc = {kc_val:.2f} &times; {eto_jam:.4f}</div>
+                <div class="kpi-title">ETc (Kebutuhan Air Tanaman)</div>
+                <div class="kpi-value">{etc_hari:.2f} <span style="font-size:0.95rem;font-weight:600;color:#475569;">mm/hari</span></div>
+                <div class="kpi-sub">Setara <b>{etc_l_s_ha:.2f} L/dt/ha</b> &bull; <b>{etc_hari:.2f} L/m²/hari</b></div>
             </div>
             """,
             unsafe_allow_html=True
@@ -763,14 +694,14 @@ if st.session_state["active_page"] == "Dasbor":
     st.markdown(
         f"""
         <div class="insight-box">
-            <div class="insight-title">Interpretasi &amp; Rekomendasi Irigasi Saat Ini</div>
+            <div class="insight-title">Interpretasi Estimasi Kebutuhan Air Tanaman</div>
             <div class="insight-body">
                 Pada kondisi mikroklimat saat ini (Suhu <b>{suhu_now:.1f} °C</b>, Kelembaban <b>{rh_now:.1f}%</b>,
-                Radiasi <b>{rad_now:.3f} MJ/m²/jam</b>, Angin <b>{wind_now:.2f} m/s</b>), model BPNN memprediksi laju
-                penguapan acuan (<b>ETo</b>) sebesar <b>{eto_jam:.4f} mm/jam</b>. Karena tanaman <b>{tanaman}</b> berada
-                pada <b>{FASE_LABELS[fase]}</b> (Kc = <b>{kc_val:.2f}</b>), kebutuhan air aktual tanaman (<b>ETc</b>)
-                adalah <b>{etc_jam:.4f} mm/jam</b> atau setara <b>{etc_jam:.4f} liter air per m² lahan setiap jam</b>.<br/>
-                <b>Implikasi Irigasi:</b> {status_desc}
+                Radiasi <b>{rad_now:.3f} MJ/m²/jam</b>, Angin <b>{wind_now:.2f} m/s</b>), model BPNN memproyeksikan
+                evapotranspirasi acuan (<b>ETo</b>) sebesar <b>{eto_hari:.2f} mm/hari</b>. Untuk komoditas
+                <b>{tanaman}</b> pada <b>{FASE_LABELS[fase]}</b> (Kc = <b>{kc_val:.2f}</b>), kebutuhan air aktual
+                tanaman (<b>ETc = Kc &times; ETo</b>) adalah <b>{etc_hari:.2f} mm/hari</b> atau setara
+                <b>{etc_l_s_ha:.2f} L/dt/ha</b> (<b>{etc_hari:.2f} liter/m²/hari</b>).
             </div>
         </div>
         """,
@@ -793,7 +724,7 @@ if st.session_state["active_page"] == "Dasbor":
 
 
 # ==============================================================================
-# HALAMAN 2: HISTORY & ANALITIK BI
+# HALAMAN 2: HISTORY & ANALITIK BI (DEFAULT MINGGUAN / 7 HARI)
 # ==============================================================================
 elif st.session_state["active_page"] == "History":
     with st.container(border=True):
@@ -802,7 +733,7 @@ elif st.session_state["active_page"] == "History":
             tanaman_hist = st.selectbox(
                 "Komoditas Tanaman",
                 options=list(KC_TABLE.keys()),
-                index=1,
+                index=1,  # Default: Bawang (dry)
                 key="hist_tanaman"
             )
         with h_col2:
@@ -835,13 +766,13 @@ elif st.session_state["active_page"] == "History":
 
     df_hist = None
     if sumber_hist == "Supabase PostgreSQL":
-        with st.spinner("Mengambil seluruh data dari Supabase PostgreSQL (pagination per 1.000 baris)..."):
+        with st.spinner("Mengambil data dari Supabase PostgreSQL..."):
             df_sb, err = fetch_all_supabase_readings(page_size=1000)
         if err:
             st.warning(err)
         else:
             df_hist = df_sb
-            f_col1, f_col2 = st.columns([1.5, 1.7])
+            f_col1, f_col2, f_col3 = st.columns([1.35, 1.0, 1.25])
             with f_col1:
                 filter_tipe = st.radio(
                     "Filter Jenis Data",
@@ -868,24 +799,49 @@ elif st.session_state["active_page"] == "History":
                         df_hist = df_hist[df_hist["is_dummy"] == False]
 
             with f_col2:
+                rentang_mode = st.selectbox(
+                    "Rentang Periode",
+                    options=["7 Hari Terakhir (1 Minggu)", "14 Hari Terakhir (2 Minggu)", "Pilih Rentang Manual"],
+                    index=0,
+                    key="hist_rentang_mode"
+                )
+
+            with f_col3:
                 if "Tanggal" in df_hist.columns and not df_hist.empty:
                     valid_dates = pd.to_datetime(df_hist["Tanggal"], errors="coerce").dropna()
                     if not valid_dates.empty:
                         min_d = valid_dates.min().date()
                         max_d = valid_dates.max().date()
-                        date_range = st.date_input(
-                            "Filter Rentang Tanggal",
-                            value=(min_d, max_d),
-                            min_value=min_d,
-                            max_value=max_d
-                        )
-                        if isinstance(date_range, tuple) and len(date_range) == 2:
-                            tgl_series = pd.to_datetime(df_hist["Tanggal"], errors="coerce").dt.date
-                            df_hist = df_hist[
-                                tgl_series.notna()
-                                & (tgl_series >= date_range[0])
-                                & (tgl_series <= date_range[1])
-                            ]
+
+                        if rentang_mode == "7 Hari Terakhir (1 Minggu)":
+                            default_start = max(min_d, max_d - timedelta(days=6))
+                            default_end = max_d
+                            start_d, end_d = default_start, default_end
+                            st.caption(f"Periode aktif: **{start_d.strftime('%d-%m-%Y')}** s/d **{end_d.strftime('%d-%m-%Y')}**")
+                        elif rentang_mode == "14 Hari Terakhir (2 Minggu)":
+                            default_start = max(min_d, max_d - timedelta(days=13))
+                            default_end = max_d
+                            start_d, end_d = default_start, default_end
+                            st.caption(f"Periode aktif: **{start_d.strftime('%d-%m-%Y')}** s/d **{end_d.strftime('%d-%m-%Y')}**")
+                        else:
+                            default_start = max(min_d, max_d - timedelta(days=6))
+                            date_range = st.date_input(
+                                "Filter Rentang Tanggal",
+                                value=(default_start, max_d),
+                                min_value=min_d,
+                                max_value=max_d
+                            )
+                            if isinstance(date_range, tuple) and len(date_range) == 2:
+                                start_d, end_d = date_range
+                            else:
+                                start_d, end_d = default_start, max_d
+
+                        tgl_series = pd.to_datetime(df_hist["Tanggal"], errors="coerce").dt.date
+                        df_hist = df_hist[
+                            tgl_series.notna()
+                            & (tgl_series >= start_d)
+                            & (tgl_series <= end_d)
+                        ]
     elif sumber_hist == "Dataset Lokal (Dataset_ANN.csv)" and df_local is not None:
         df_hist = df_local.copy()
     else:
@@ -895,10 +851,17 @@ elif st.session_state["active_page"] == "History":
 
     if df_hist is not None and not df_hist.empty and all(c in df_hist.columns for c in features):
         df_hist = df_hist.copy()
-        X_h_scaled = scaler.transform(df_hist[features].values)
-        df_hist["ETo_BPNN (mm/jam)"] = np.clip(model.predict(X_h_scaled), 0.0, None)
+
+        # Gunakan eto_bpnn langsung dari Supabase agar nilainya konsisten & tidak melonjak akibat skala model
+        if sumber_hist == "Supabase PostgreSQL" and "eto_bpnn" in df_hist.columns:
+            df_hist["ETo (mm/jam)"] = pd.to_numeric(df_hist["eto_bpnn"], errors="coerce").fillna(0.0).clip(lower=0.0)
+        else:
+            X_h_scaled = scaler.transform(df_hist[features].values)
+            df_hist["ETo (mm/jam)"] = np.clip(model.predict(X_h_scaled), 0.0, None)
+
         df_hist["Kc"] = kc_hist
-        df_hist[f"ETc_{tanaman_hist} (mm/jam)"] = df_hist["ETo_BPNN (mm/jam)"] * kc_hist
+        etc_col = f"ETc_{tanaman_hist} (mm/jam)"
+        df_hist[etc_col] = df_hist["ETo (mm/jam)"] * kc_hist
 
         if "Waktu_WITA" not in df_hist.columns:
             time_col = next((c for c in df_hist.columns if c.lower() in ["waktu", "timestamp", "tanggal", "date"]), None)
@@ -916,38 +879,65 @@ elif st.session_state["active_page"] == "History":
                 except Exception:
                     pass
 
-        # KPI STRIP RINGKASAN EKSEKUTIF
-        etc_col = f"ETc_{tanaman_hist} (mm/jam)"
-        total_etc = float(df_hist[etc_col].sum())
-        total_eto = float(df_hist["ETo_BPNN (mm/jam)"].sum())
-
+        # Agregasi harian aman: rata-ratakan per (Tanggal, Jam) dulu baru jumlahkan menjadi mm/hari
         daily_df = None
         if "Tanggal" in df_hist.columns:
             df_tgl_valid = df_hist[df_hist["Tanggal"].notna()]
             if not df_tgl_valid.empty:
-                agg_map = {"ETo_BPNN (mm/jam)": "sum", etc_col: "sum"}
+                agg_map = {"ETo (mm/jam)": "mean", etc_col: "mean"}
                 if "Evapotranspirasi" in df_tgl_valid.columns:
-                    agg_map["Evapotranspirasi"] = "sum"
-                daily_df = df_tgl_valid.groupby("Tanggal", as_index=False).agg(agg_map).sort_values("Tanggal")
+                    agg_map["Evapotranspirasi"] = "mean"
 
-        avg_etc_day = float(daily_df[etc_col].mean()) if daily_df is not None and not daily_df.empty else float(df_hist[etc_col].mean() * 24)
-        peak_etc_row = df_hist.loc[df_hist[etc_col].idxmax()]
+                if "Jam" in df_tgl_valid.columns and df_tgl_valid["Jam"].notna().any():
+                    hourly_unique = (
+                        df_tgl_valid.dropna(subset=["Jam"])
+                        .groupby(["Tanggal", "Jam"], as_index=False)
+                        .agg(agg_map)
+                    )
+                    sum_map = {k: "sum" for k in agg_map.keys()}
+                    daily_df = hourly_unique.groupby("Tanggal", as_index=False).agg(sum_map).sort_values("Tanggal")
+                else:
+                    sum_map = {k: "sum" for k in agg_map.keys()}
+                    daily_df = df_tgl_valid.groupby("Tanggal", as_index=False).agg(sum_map).sort_values("Tanggal")
 
+        if daily_df is not None and not daily_df.empty:
+            daily_df = daily_df.rename(columns={
+                "ETo (mm/jam)": "ETo (mm/hari)",
+                etc_col: "ETc (mm/hari)",
+            })
+            avg_eto_day = float(daily_df["ETo (mm/hari)"].mean())
+            avg_etc_day = float(daily_df["ETc (mm/hari)"].mean())
+            peak_etc_day = float(daily_df["ETc (mm/hari)"].max())
+            peak_date_str = pd.to_datetime(daily_df.loc[daily_df["ETc (mm/hari)"].idxmax(), "Tanggal"]).strftime("%d-%m-%Y")
+            total_etc_period = float(daily_df["ETc (mm/hari)"].sum())
+            n_days = int(len(daily_df))
+        else:
+            avg_eto_day = float(df_hist["ETo (mm/jam)"].mean() * 12.0)
+            avg_etc_day = float(df_hist[etc_col].mean() * 12.0)
+            peak_etc_day = avg_etc_day
+            peak_date_str = "-"
+            total_etc_period = float(df_hist[etc_col].sum())
+            n_days = 1
+
+        avg_etc_l_s_ha = avg_etc_day / MM_DAY_TO_L_S_HA
+        peak_etc_l_s_ha = peak_etc_day / MM_DAY_TO_L_S_HA
+
+        # KPI STRIP RINGKASAN EKSEKUTIF (STANDAR mm/hari & L/dt/ha)
         sum1, sum2, sum3, sum4 = st.columns(4)
-        sum1.metric("Total Rekaman Dianalisis", f"{len(df_hist):,} data", f"{daily_df.shape[0]} hari" if daily_df is not None else "Data per jam")
-        sum2.metric("Rata-rata ETc / Hari", f"{avg_etc_day:.2f} mm/hari", f"≈ {avg_etc_day:.2f} L/m²/hari")
-        sum3.metric(f"Akumulasi ETc ({tanaman_hist})", f"{total_etc:.2f} mm", f"ETo: {total_eto:.2f} mm")
+        sum1.metric("Periode Dianalisis", f"{n_days} hari", f"{len(df_hist):,} rekaman sensor")
+        sum2.metric("Rata-rata ETc / Hari", f"{avg_etc_day:.2f} mm/hari", f"≈ {avg_etc_l_s_ha:.2f} L/dt/ha")
+        sum3.metric(f"Puncak ETc ({peak_date_str})", f"{peak_etc_day:.2f} mm/hari", f"≈ {peak_etc_l_s_ha:.2f} L/dt/ha")
         if "Evapotranspirasi" in df_hist.columns and len(df_hist) > 1:
-            r_val = float(pearsonr(df_hist["Evapotranspirasi"], df_hist["ETo_BPNN (mm/jam)"])[0])
-            rmse_val = float(np.sqrt(mean_squared_error(df_hist["Evapotranspirasi"], df_hist["ETo_BPNN (mm/jam)"])))
+            r_val = float(pearsonr(df_hist["Evapotranspirasi"], df_hist["ETo (mm/jam)"])[0])
+            rmse_val = float(np.sqrt(mean_squared_error(df_hist["Evapotranspirasi"], df_hist["ETo (mm/jam)"])))
             sum4.metric("Validasi BPNN vs Acuan", f"R = {r_val:.4f}", f"RMSE = {rmse_val:.5f} mm")
         else:
-            sum4.metric("Puncak ETc per Jam", f"{peak_etc_row[etc_col]:.3f} mm/jam", f"Radiasi: {peak_etc_row['radiasi_matahari']:.2f} MJ/m²")
+            sum4.metric("Rata-rata ETo / Hari", f"{avg_eto_day:.2f} mm/hari", f"Akumulasi ETc: {total_etc_period:.2f} mm")
 
         # TAB VISUALISASI ANALITIK BI
         st.write("")
         tab_trend, tab_diurnal, tab_corr, tab_table = st.tabs([
-            "Tren Harian (ETo vs ETc)",
+            "Tren Harian (mm/hari)",
             "Profil Diurnal (Per Jam)",
             "Korelasi Mikroklimat",
             "Tabel Data & Unduh"
@@ -955,11 +945,10 @@ elif st.session_state["active_page"] == "History":
 
         with tab_trend:
             if daily_df is not None and not daily_df.empty:
-                t_col1, t_col2 = st.columns([2, 1])
-                with t_col1:
-                    st.caption("Bandingkan kebutuhan air harian tanaman (**ETc**) terhadap penguapan acuan (**ETo**).")
-                with t_col2:
-                    zoom_y = st.checkbox("Fokus rentang nilai (Zoom Y)", value=True, key="trend_zoom_y")
+                st.caption(
+                    "Grafik kebutuhan air harian tanaman (**ETc**) dibandingkan penguapan acuan (**ETo**) "
+                    "dalam satuan standar **mm/hari**."
+                )
 
                 fig, ax = plt.subplots(figsize=(11, 4.4))
                 x_dates = pd.to_datetime(daily_df["Tanggal"])
@@ -971,41 +960,34 @@ elif st.session_state["active_page"] == "History":
                     )
 
                 ax.plot(
-                    x_dates, daily_df["ETo_BPNN (mm/jam)"],
-                    label="ETo BPNN (mm/hari)", color="#0284c7", linewidth=2.0, marker="o", markersize=3.2
+                    x_dates, daily_df["ETo (mm/hari)"],
+                    label="ETo (mm/hari)", color="#0284c7", linewidth=2.1, marker="o", markersize=4.5
                 )
                 ax.plot(
-                    x_dates, daily_df[etc_col],
-                    label=f"ETc {tanaman_hist} (Kc={kc_hist:.2f})", color="#15803d", linewidth=2.3, marker="o", markersize=3.2
+                    x_dates, daily_df["ETc (mm/hari)"],
+                    label=f"ETc {tanaman_hist} (Kc={kc_hist:.2f})", color="#15803d", linewidth=2.4, marker="o", markersize=4.5
                 )
 
                 ax.fill_between(
-                    x_dates, daily_df["ETo_BPNN (mm/jam)"], daily_df[etc_col],
+                    x_dates, daily_df["ETo (mm/hari)"], daily_df["ETc (mm/hari)"],
                     color="#15803d", alpha=0.12
                 )
 
                 ax.axhline(
-                    avg_etc_day, color="#d97706", linestyle=":", linewidth=1.4,
+                    avg_etc_day, color="#d97706", linestyle=":", linewidth=1.5,
                     label=f"Rata-rata ETc ({avg_etc_day:.2f} mm/hari)"
                 )
 
-                max_val_all = float(max(daily_df[etc_col].max(), daily_df["ETo_BPNN (mm/jam)"].max()))
-                if zoom_y and len(daily_df) > 3:
-                    q10 = float(min(daily_df["ETo_BPNN (mm/jam)"].quantile(0.10), daily_df[etc_col].quantile(0.10)))
-                    y_min = max(0.0, q10 - 1.5)
-                    y_max = max_val_all + 1.2
-                else:
-                    y_min = 0.0
-                    y_max = max_val_all * 1.18
-                ax.set_ylim(y_min, y_max)
+                max_val_all = float(max(daily_df["ETc (mm/hari)"].max(), daily_df["ETo (mm/hari)"].max()))
+                ax.set_ylim(0.0, max_val_all * 1.25)
 
-                max_idx = daily_df[etc_col].idxmax()
+                max_idx = daily_df["ETc (mm/hari)"].idxmax()
                 max_date = pd.to_datetime(daily_df.loc[max_idx, "Tanggal"])
-                max_val = float(daily_df.loc[max_idx, etc_col])
+                max_val = float(daily_df.loc[max_idx, "ETc (mm/hari)"])
                 ax.annotate(
-                    f"Puncak: {max_val:.2f} mm\n({max_date.strftime('%d-%m-%Y')})",
+                    f"Puncak: {max_val:.2f} mm/hari\n({max_val / MM_DAY_TO_L_S_HA:.2f} L/dt/ha)",
                     xy=(max_date, max_val),
-                    xytext=(16, 18),
+                    xytext=(12, 16),
                     textcoords="offset points",
                     ha="left",
                     fontsize=8.3,
@@ -1026,33 +1008,23 @@ elif st.session_state["active_page"] == "History":
 
                 ax.set_ylabel("mm / hari", fontweight="bold", color="#334155")
                 ax.xaxis.set_major_formatter(mdates.DateFormatter("%d-%m-%Y"))
-                ax.margins(x=0.02)
+                ax.margins(x=0.04)
                 style_matplotlib_axes(ax)
                 plt.tight_layout()
                 st.pyplot(fig)
                 plt.close(fig)
             else:
-                fig, ax = plt.subplots(figsize=(11, 3.6))
-                lim = min(len(df_hist), 168)
-                ax.plot(df_hist["ETo_BPNN (mm/jam)"].values[:lim], label="ETo BPNN", color="#0284c7")
-                ax.plot(df_hist[etc_col].values[:lim], label=f"ETc {tanaman_hist}", color="#15803d")
-                ax.set_ylabel("mm / jam")
-                ax.set_xlabel("Indeks Rekaman")
-                ax.legend(frameon=False, loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=2)
-                style_matplotlib_axes(ax)
-                plt.tight_layout()
-                st.pyplot(fig)
-                plt.close(fig)
+                st.info("Kolom tanggal tidak tersedia untuk menampilkan grafik harian.")
 
         with tab_diurnal:
             if "Jam" in df_hist.columns and df_hist["Jam"].notna().any():
-                hourly_df = df_hist.dropna(subset=["Jam"]).groupby("Jam", as_index=False)[["ETo_BPNN (mm/jam)", etc_col]].mean()
+                hourly_df = df_hist.dropna(subset=["Jam"]).groupby("Jam", as_index=False)[["ETo (mm/jam)", etc_col]].mean()
                 fig, ax = plt.subplots(figsize=(11, 3.8))
-                ax.bar(hourly_df["Jam"], hourly_df[etc_col], color="#2d6a4f", alpha=0.88, label=f"Rata-rata ETc {tanaman_hist}")
-                ax.plot(hourly_df["Jam"], hourly_df["ETo_BPNN (mm/jam)"], color="#0284c7", marker="o", linewidth=2, label="Rata-rata ETo BPNN")
-                ax.set_title("Profil Diurnal: Rata-rata Laju Evapotranspirasi Berdasarkan Jam (00:00 – 23:00 WITA)", fontsize=11, fontweight="bold", color="#0f172a", pad=12)
+                ax.bar(hourly_df["Jam"], hourly_df[etc_col], color="#2d6a4f", alpha=0.88, label=f"Rata-rata Kontribusi ETc {tanaman_hist}")
+                ax.plot(hourly_df["Jam"], hourly_df["ETo (mm/jam)"], color="#0284c7", marker="o", linewidth=2, label="Rata-rata Kontribusi ETo")
+                ax.set_title("Profil Diurnal: Distribusi Penguapan per Jam (00:00 – 23:00 WITA)", fontsize=11, fontweight="bold", color="#0f172a", pad=12)
                 ax.set_xlabel("Jam (WITA)", fontweight="bold", color="#334155")
-                ax.set_ylabel("mm / jam", fontweight="bold", color="#334155")
+                ax.set_ylabel("mm / jam (kontribusi harian)", fontweight="bold", color="#334155")
                 ax.set_xticks(range(0, 24))
                 ax.legend(frameon=False)
                 style_matplotlib_axes(ax)
@@ -1072,7 +1044,7 @@ elif st.session_state["active_page"] == "History":
                     "kecepatan_angin": "Angin (m/s)"
                 }
                 corr_vals = {
-                    label: float(df_hist[col].corr(df_hist["ETo_BPNN (mm/jam)"]))
+                    label: float(df_hist[col].corr(df_hist["ETo (mm/jam)"]))
                     for col, label in corr_labels.items()
                 }
                 corr_s = pd.Series(corr_vals).fillna(0.0).sort_values()
@@ -1083,7 +1055,7 @@ elif st.session_state["active_page"] == "History":
                 ax.set_xlim(-1.05, 1.05)
                 for idx, val in enumerate(corr_s.values):
                     ax.text(val + (0.04 if val >= 0 else -0.04), idx, f"{val:.2f}", va="center", ha="left" if val >= 0 else "right", fontsize=8.5, fontweight="bold")
-                ax.set_title("Korelasi Pearson terhadap ETo BPNN", fontsize=10.5, fontweight="bold", color="#0f172a")
+                ax.set_title("Korelasi Pearson terhadap ETo", fontsize=10.5, fontweight="bold", color="#0f172a")
                 style_matplotlib_axes(ax)
                 plt.tight_layout()
                 st.pyplot(fig)
@@ -1092,14 +1064,14 @@ elif st.session_state["active_page"] == "History":
             with c2:
                 fig, ax = plt.subplots(figsize=(6.8, 3.6))
                 sc = ax.scatter(
-                    df_hist["radiasi_matahari"], df_hist["ETo_BPNN (mm/jam)"],
+                    df_hist["radiasi_matahari"], df_hist["ETo (mm/jam)"],
                     c=df_hist["suhu"], cmap="YlOrRd", alpha=0.65, s=22, edgecolors="none"
                 )
                 cbar = plt.colorbar(sc, ax=ax)
                 cbar.set_label("Suhu (°C)", fontsize=8.5)
                 ax.set_title("Hubungan Radiasi Matahari vs ETo (Warna = Suhu)", fontsize=10.5, fontweight="bold", color="#0f172a")
                 ax.set_xlabel("Radiasi Matahari (MJ/m²/jam)", fontweight="bold", color="#334155")
-                ax.set_ylabel("ETo BPNN (mm/jam)", fontweight="bold", color="#334155")
+                ax.set_ylabel("ETo (mm/jam)", fontweight="bold", color="#334155")
                 style_matplotlib_axes(ax)
                 plt.tight_layout()
                 st.pyplot(fig)
@@ -1111,7 +1083,7 @@ elif st.session_state["active_page"] == "History":
             st.dataframe(df_display.head(250), hide_index=True, use_container_width=True)
             csv_bytes = df_display.to_csv(index=False).encode("utf-8")
             st.download_button(
-                label=f"Unduh Seluruh Data ({len(df_display):,} baris CSV)",
+                label=f"Unduh Data Periode Ini ({len(df_display):,} baris CSV)",
                 data=csv_bytes,
                 file_name=f"riwayat_eto_etc_{tanaman_hist.lower().replace(' ', '_')}.csv",
                 mime="text/csv"
@@ -1119,10 +1091,10 @@ elif st.session_state["active_page"] == "History":
 
         # PEMBAHASAN & INTERPRETASI ANALITIK OTOMATIS
         corrs = {
-            "radiasi matahari": df_hist["radiasi_matahari"].corr(df_hist["ETo_BPNN (mm/jam)"]),
-            "suhu udara": df_hist["suhu"].corr(df_hist["ETo_BPNN (mm/jam)"]),
-            "kecepatan angin": df_hist["kecepatan_angin"].corr(df_hist["ETo_BPNN (mm/jam)"]),
-            "kelembaban udara": df_hist["kelembaban_udara"].corr(df_hist["ETo_BPNN (mm/jam)"]),
+            "radiasi matahari": df_hist["radiasi_matahari"].corr(df_hist["ETo (mm/jam)"]),
+            "suhu udara": df_hist["suhu"].corr(df_hist["ETo (mm/jam)"]),
+            "kecepatan angin": df_hist["kecepatan_angin"].corr(df_hist["ETo (mm/jam)"]),
+            "kelembaban udara": df_hist["kelembaban_udara"].corr(df_hist["ETo (mm/jam)"]),
         }
         valid_corrs = {k: v for k, v in corrs.items() if pd.notna(v)}
         if valid_corrs:
@@ -1130,34 +1102,26 @@ elif st.session_state["active_page"] == "History":
             r_dom = valid_corrs[faktor_dominan]
             arah = "positif" if r_dom >= 0 else "negatif"
             penjelasan_faktor = (
-                f"Parameter yang paling kuat memengaruhi laju evapotranspirasi pada dataset ini adalah "
+                f"Parameter yang paling kuat memengaruhi laju evapotranspirasi pada periode ini adalah "
                 f"<b>{faktor_dominan}</b> dengan korelasi {arah} (<b>r = {r_dom:.2f}</b>). "
                 f"{('Semakin tinggi ' + faktor_dominan + ', semakin besar laju penguapan yang terjadi.') if r_dom >= 0 else ('Semakin tinggi ' + faktor_dominan + ', semakin kecil laju penguapan karena udara lebih jenuh uap air.')}"
             )
         else:
             penjelasan_faktor = "Jumlah data belum cukup bervariasi untuk menghitung korelasi Pearson antar parameter."
 
-        jam_puncak_txt = ""
-        if "Jam" in df_hist.columns and df_hist["Jam"].notna().any():
-            hourly_mean = df_hist.dropna(subset=["Jam"]).groupby("Jam")[etc_col].mean()
-            jam_puncak = int(hourly_mean.idxmax())
-            jam_puncak_txt = (
-                f"Puncak penguapan harian rata-rata terjadi pada pukul <b>{jam_puncak:02d}:00 WITA</b> "
-                f"(<b>{hourly_mean.max():.4f} mm/jam</b>). "
-            )
-
         st.markdown(
             f"""
             <div class="insight-box">
-                <div class="insight-title">Pembahasan &amp; Arti Hasil Analisis ({len(df_hist):,} Rekaman)</div>
+                <div class="insight-title">Pembahasan &amp; Arti Hasil Analisis ({n_days} Hari / {len(df_hist):,} Rekaman)</div>
                 <div class="insight-body">
                     &bull; <b>Kebutuhan Air Rata-rata:</b> Untuk komoditas <b>{tanaman_hist}</b> pada
                     <b>{FASE_LABELS[fase_hist]}</b> (Kc = <b>{kc_hist:.2f}</b>), rata-rata kehilangan air akibat
-                    evapotranspirasi adalah <b>{avg_etc_day:.2f} mm/hari</b> (setara <b>{avg_etc_day:.2f} L/m²/hari</b>).
-                    Untuk lahan seluas 100 m², kebutuhan air irigasi rata-rata mencapai <b>{avg_etc_day * 100:.0f} liter/hari</b>.<br/>
-                    &bull; <b>Faktor Pemicu Utama:</b> {penjelasan_faktor}<br/>
-                    &bull; <b>Rekomendasi Waktu Irigasi:</b> {jam_puncak_txt}Irigasi paling efisien dilakukan pada pagi hari sebelum
-                    laju penguapan memuncak atau sore hari setelah radiasi menurun agar air lebih banyak diserap akar.
+                    evapotranspirasi adalah <b>{avg_etc_day:.2f} mm/hari</b> (setara <b>{avg_etc_l_s_ha:.2f} L/dt/ha</b>
+                    atau <b>{avg_etc_day:.2f} L/m²/hari</b>). Untuk lahan seluas 100 m², kebutuhan air irigasi rata-rata
+                    mencapai <b>{avg_etc_day * 100:.0f} liter/hari</b>.<br/>
+                    &bull; <b>Nilai Puncak Periode:</b> Tercatat pada <b>{peak_date_str}</b> sebesar
+                    <b>{peak_etc_day:.2f} mm/hari</b> (<b>{peak_etc_l_s_ha:.2f} L/dt/ha</b>).<br/>
+                    &bull; <b>Faktor Pemicu Utama:</b> {penjelasan_faktor}
                 </div>
             </div>
             """,
