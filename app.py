@@ -879,8 +879,11 @@ elif st.session_state["active_page"] == "History":
                 except Exception:
                     pass
 
-        # Agregasi harian aman: rata-ratakan per (Tanggal, Jam) dulu baru jumlahkan menjadi mm/hari
+        # Agregasi harian aman:
+        # 1) Rata-ratakan per (Tanggal, Jam) agar tidak ada duplikat jam.
+        # 2) Filter hanya hari lengkap (24 jam unik) supaya grafik tidak menukik di hari terakhir.
         daily_df = None
+        skipped_incomplete_days = []
         if "Tanggal" in df_hist.columns:
             df_tgl_valid = df_hist[df_hist["Tanggal"].notna()]
             if not df_tgl_valid.empty:
@@ -894,8 +897,20 @@ elif st.session_state["active_page"] == "History":
                         .groupby(["Tanggal", "Jam"], as_index=False)
                         .agg(agg_map)
                     )
+                    jam_per_hari = hourly_unique.groupby("Tanggal")["Jam"].nunique()
+                    tanggal_lengkap = jam_per_hari[jam_per_hari >= 24].index
+                    skipped_incomplete_days = sorted(
+                        [d for d in jam_per_hari.index if d not in tanggal_lengkap]
+                    )
+
+                    if len(tanggal_lengkap) > 0:
+                        hourly_for_daily = hourly_unique[hourly_unique["Tanggal"].isin(tanggal_lengkap)]
+                    else:
+                        hourly_for_daily = hourly_unique
+                        skipped_incomplete_days = []
+
                     sum_map = {k: "sum" for k in agg_map.keys()}
-                    daily_df = hourly_unique.groupby("Tanggal", as_index=False).agg(sum_map).sort_values("Tanggal")
+                    daily_df = hourly_for_daily.groupby("Tanggal", as_index=False).agg(sum_map).sort_values("Tanggal")
                 else:
                     sum_map = {k: "sum" for k in agg_map.keys()}
                     daily_df = df_tgl_valid.groupby("Tanggal", as_index=False).agg(sum_map).sort_values("Tanggal")
@@ -924,7 +939,7 @@ elif st.session_state["active_page"] == "History":
 
         # KPI STRIP RINGKASAN EKSEKUTIF (STANDAR mm/hari & L/dt/ha)
         sum1, sum2, sum3, sum4 = st.columns(4)
-        sum1.metric("Periode Dianalisis", f"{n_days} hari", f"{len(df_hist):,} rekaman sensor")
+        sum1.metric("Hari Lengkap Dianalisis", f"{n_days} hari", f"{len(df_hist):,} rekaman sensor")
         sum2.metric("Rata-rata ETc / Hari", f"{avg_etc_day:.2f} mm/hari", f"≈ {avg_etc_l_s_ha:.2f} L/dt/ha")
         sum3.metric(f"Puncak ETc ({peak_date_str})", f"{peak_etc_day:.2f} mm/hari", f"≈ {peak_etc_l_s_ha:.2f} L/dt/ha")
         if "Evapotranspirasi" in df_hist.columns and len(df_hist) > 1:
@@ -949,6 +964,11 @@ elif st.session_state["active_page"] == "History":
                     "Grafik kebutuhan air harian tanaman (**ETc**) dibandingkan penguapan acuan (**ETo**) "
                     "dalam satuan standar **mm/hari**."
                 )
+                if skipped_incomplete_days:
+                    tgl_skip_str = ", ".join(pd.to_datetime(d).strftime("%d-%m-%Y") for d in skipped_incomplete_days)
+                    st.info(
+                        f"Tanggal dengan data belum penuh 24 jam dikecualikan dari grafik & rata-rata harian: **{tgl_skip_str}**."
+                    )
 
                 fig, ax = plt.subplots(figsize=(11, 4.4))
                 x_dates = pd.to_datetime(daily_df["Tanggal"])
@@ -1112,7 +1132,7 @@ elif st.session_state["active_page"] == "History":
         st.markdown(
             f"""
             <div class="insight-box">
-                <div class="insight-title">Pembahasan &amp; Arti Hasil Analisis ({n_days} Hari / {len(df_hist):,} Rekaman)</div>
+                <div class="insight-title">Pembahasan &amp; Arti Hasil Analisis ({n_days} Hari Lengkap / {len(df_hist):,} Rekaman)</div>
                 <div class="insight-body">
                     &bull; <b>Kebutuhan Air Rata-rata:</b> Untuk komoditas <b>{tanaman_hist}</b> pada
                     <b>{FASE_LABELS[fase_hist]}</b> (Kc = <b>{kc_hist:.2f}</b>), rata-rata kehilangan air akibat
